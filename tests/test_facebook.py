@@ -493,3 +493,66 @@ def test_no_session_path_nothing_saved_on_exit(fake):
     with FacebookSource() as source:
         source.fetch(watch())
     assert fake.browser.saved_to is None
+
+
+SHARE = "https://www.facebook.com/share/1AbCdEfGh/?mibextid=K35XfP"
+LANDED = (
+    "https://www.facebook.com/marketplace/nyc/search/?query=civic&maxPrice=9000&exact=false"
+    "&mibextid=K35XfP&rdid=Zx9&share_url=https%3A%2F%2Fwww.facebook.com%2Fshare%2F1AbCdEfGh%2F"
+    "&ref=share_attachment&referral_code=null&referral_story_type=listing&tracking=t1"
+)
+CLEAN = "https://www.facebook.com/marketplace/nyc/search/?query=civic&maxPrice=9000&exact=false"
+
+
+def redirect_share_links(fake, monkeypatch, target):
+    real_visit = fake.site.visit
+
+    def visit(url):
+        if "/share/" in url and (fake.site.open or fake.site.logged_in):
+            url = target
+        return real_visit(url)
+
+    monkeypatch.setattr(fake.site, "visit", visit)
+
+
+def test_share_link_replaced_by_clean_search_url(fake, monkeypatch):
+    fake.site.open = True
+    redirect_share_links(fake, monkeypatch, LANDED)
+    w = watch(SHARE)
+    with FacebookSource() as source:
+        assert source.fetch(w)
+        assert w.url == CLEAN
+        fake.site.visited.clear()
+        assert source.fetch(w)
+    assert len(fake.site.visited) == 1 and "/share/" not in fake.site.visited[0]
+    assert query(fake.site.visited[0])["query"] == ["civic"]
+
+
+def test_share_link_canonicalised_after_login(fake, monkeypatch, tmp_path):
+    redirect_share_links(fake, monkeypatch, LANDED)  # walled until logged in
+    w = watch(SHARE)
+    with FacebookSource(tmp_path / "s.json", "spare@example.com", "s3cret") as source:
+        assert source.fetch(w)
+    assert w.url == CLEAN
+
+
+@pytest.mark.parametrize("target", [
+    "https://www.facebook.com/marketplace/item/1111222233334444/?ref=share",  # one listing
+    "https://www.facebook.com/marketplace/",  # e.g. an expired share link
+])
+def test_share_link_kept_unless_it_opens_a_search(fake, monkeypatch, target):
+    fake.site.open = True
+    redirect_share_links(fake, monkeypatch, target)
+    w = watch(SHARE)
+    with FacebookSource() as source:
+        source.fetch(w)
+    assert w.url == SHARE
+
+
+def test_marketplace_url_never_rewritten(fake):
+    fake.site.open = True
+    url = "https://www.facebook.com/marketplace/nyc/search/?query=civic&ref=bookmark"
+    w = watch(url)
+    with FacebookSource() as source:
+        source.fetch(w)
+    assert w.url == url

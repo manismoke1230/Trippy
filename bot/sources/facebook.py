@@ -20,6 +20,10 @@ TIMEOUT_MS = 30_000
 _ITEM_RE = re.compile(r"/marketplace/item/(\d+)")
 _MILEAGE_RE = re.compile(r"\d[\d,.]*\s?K?\s?(?:miles|km)", re.IGNORECASE)
 _SECURITY_RE = re.compile(r"/checkpoint|two_step_verification|two_factor")
+# Query parameters a share link adds that are not part of the search itself.
+_TRACKING_PARAMS = {
+    "mibextid", "rdid", "share_url", "ref", "referral_code", "referral_story_type", "tracking",
+}
 
 NEEDS_LOGIN = (
     "Facebook requires a login from this server. Add the FB_EMAIL and FB_PASSWORD "
@@ -132,6 +136,20 @@ def _is_marketplace(url: str) -> bool:
     return path == "/marketplace" or path.startswith("/marketplace/")
 
 
+def _is_search(url: str) -> bool:
+    """A Marketplace search or category page: not the bare home page, not one listing."""
+    path = urlsplit(url).path
+    return (path.startswith("/marketplace/") and path.rstrip("/") != "/marketplace"
+            and not path.startswith("/marketplace/item/"))
+
+
+def without_tracking(url: str) -> str:
+    parts = urlsplit(url)
+    query = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True)
+             if k not in _TRACKING_PARAMS]
+    return urlunsplit(parts._replace(query=urlencode(query), fragment=""))
+
+
 def with_newest_first(url: str) -> str:
     if not _is_marketplace(url):
         return url
@@ -224,10 +242,10 @@ class FacebookSource:
         try:
             page = self._context.new_page()
             try:
-                html = self._open(page, watch.url)
+                html = self._open(page, watch)
                 if html is None:
                     self._log_in(page)
-                    html = self._open(page, watch.url)
+                    html = self._open(page, watch)
                     if html is None:
                         raise LoginError(STILL_WALLED)
                 return parse_listings(html)
@@ -238,10 +256,13 @@ class FacebookSource:
         except PlaywrightError as e:
             raise SourceError(f"Browser error while loading Facebook: {_first_line(e)}") from None
 
-    def _open(self, page, url: str) -> str | None:
+    def _open(self, page, watch: Watch) -> str | None:
         """Load a search page newest-first; return its HTML, or None if Facebook wants a login."""
-        page.goto(with_newest_first(url), wait_until="domcontentloaded")
-        # Share links redirect to the search they point at; re-open that sorted newest-first.
+        page.goto(with_newest_first(watch.url), wait_until="domcontentloaded")
+        # Share links redirect to the search they point at: keep that search as the
+        # watch's link (so later runs skip the share link), and re-open it newest-first.
+        if not _is_marketplace(watch.url) and _is_search(page.url):
+            watch.url = without_tracking(page.url)
         if _is_marketplace(page.url) and not _is_newest_first(page.url):
             page.goto(with_newest_first(page.url), wait_until="domcontentloaded")
         _raise_if_security_check(page.url)

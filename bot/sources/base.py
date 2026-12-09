@@ -27,5 +27,8 @@ class Source(Protocol):
 
         Raise LoginError for login problems and SourceError for anything else
         (blocked, timeout, unreadable page).
+
+        May canonicalise watch.url, e.g. replace a share link with the search page
+        it opened; the caller saves the change with the rest of the state.
         """
         ...
