@@ -34,14 +34,21 @@ copied into your own GitHub repository (a "repo").
 
 ### 3. Find your chat number
 
+**Easiest way:** in Telegram, search for **@userinfobot**, open it and tap **Start**. It replies with your **Id** (a number like `123456789`). That number is your **chat ID**. You're done with this step.
+
+**Other way (using your browser):**
+
 1. Open your phone browser (Chrome or Safari).
 2. Type this into the address bar. Replace `<TOKEN>` with your token, and remove the `<` and `>`:
 
    `https://api.telegram.org/bot<TOKEN>/getUpdates`
 
+   It should end up looking like `https://api.telegram.org/bot1234567890:AAHk-abc123/getUpdates`. The word `bot` goes right before the token, with no space.
+
 3. You will see a page of text. Look for `"chat":{"id":` followed by a number, like `"chat":{"id":123456789`.
 4. Copy that number. It is your **chat ID**.
 5. If the page says `"result":[]`, go back to step 2, send `hi` again, and reload the page.
+6. If the page says `"error_code":404,"description":"Not Found"`, the link has a typo. Check that the `<` and `>` are gone, that `bot` is right before the token, and that the token has no spaces or missing characters. Paste the token instead of typing it.
 
 ### 4. Add your secrets to GitHub
 
