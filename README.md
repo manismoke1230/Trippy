@@ -67,10 +67,10 @@ if that happens. Make a new account with a different email if you need one.
 
 1. Add one more secret: Name `FB_EMAIL`, Secret: the spare account's email (or phone number).
 2. Add another: Name `FB_PASSWORD`, Secret: the spare account's password.
-3. Facebook may ask that account to approve the login ("Was this you?"). The bot then sends you a Telegram message. Open Facebook with the spare account, find the security notice, and tap **Yes, it was me** (or similar). Then it works on the next check.
+3. Facebook may ask that account to approve the login ("Was this you?"). The bot then sends you a Telegram message right away and pauses its Facebook logins, so it does not keep trying and get the account flagged. Open Facebook with the spare account, find the security notice, and tap **Yes, it was me** (or similar). Then send `/login` to your bot. It tries again at the next check.
 
-The bot also uses the password to lock its saved Facebook login, so
-nobody can read it.
+The bot also uses your Telegram token and the Facebook password together
+to lock its saved Facebook login, so nobody can read it.
 
 ### 6. Make the repo public
 
@@ -101,6 +101,9 @@ Do not put anything private in a watch name.
 1. In the Facebook app, open **Marketplace** and search, for example `honda civic`.
 2. Set your filters (price, location, and so on).
 3. Tap **Share**, then **Copy link**.
+
+Share the search page, not a single listing. The bot does not accept a link
+to one listing (a link with `/marketplace/item/` in it) and tells you so.
 
 ### Add it
 
@@ -133,6 +136,7 @@ The first time, the bot says it is watching. It does not alert for listings that
 - `/pause N` stop alerts for search N
 - `/resume N` start alerts for search N again
 - `/status` last check time and any problems
+- `/login` let the bot log into Facebook again, after you fixed a login problem
 - `/help` show the commands
 
 ## If something goes wrong
@@ -146,25 +150,45 @@ The first time, the bot says it is watching. It does not alert for listings that
 
 ### Green check, but no messages
 
-The check ran, but it stopped right away because the secrets are missing. Open the run, tap **Check setup**, and you will see "Not set up yet". Add `TELEGRAM_TOKEN` and `TELEGRAM_CHAT_ID` as in step 4. Check the spelling exactly.
+A green check means the run finished without an error. That can mean:
+
+- **Nothing new.** The bot checked your searches and found no new listings. This is the most common case. Send `/status` to see the last check time.
+- **The secrets are missing.** The run stopped right away. Open the run, tap **Check setup**, and you will see "Not set up yet". Add `TELEGRAM_TOKEN` and `TELEGRAM_CHAT_ID` as in step 4. Check the spelling exactly.
+- **Facebook logins are paused.** The bot already sent you a Telegram message about it. See the next section.
 
 ### Facebook login or "security check" message
 
-Facebook does not trust the bot's login. Open Facebook with the spare account and approve the login ("Was this you?"). If it asks for a code or photo check, do it in the app. If it still fails, try again in a day, or use a different spare account. Do not use your main account.
+Facebook did not accept the bot's login: it wants a security check, the
+password was wrong, or the `FB_EMAIL` and `FB_PASSWORD` secrets are missing.
+The bot sends you one message right away and **pauses its Facebook logins**,
+so it does not keep sending the password and get the account flagged. While
+logins are paused, `/status` shows it, and searches that need a login are
+skipped quietly.
+
+1. Fix the cause. Usually: open Facebook with the spare account and approve the login ("Was this you?"). If it asks for a code or photo check, do it in the app. If the message is about the password or missing secrets, fix the `FB_EMAIL` and `FB_PASSWORD` secrets (step 5).
+2. Send `/login` to your bot. It tries to log in again at the next check.
+
+If it still fails, try again in a day, or use a different spare account. Do not use your main account.
 
 ### "Problem with watch..." warning
 
-The bot sends this when a search found nothing 3 checks in a row. Usually the link is wrong, Facebook asked for a login, or Facebook changed its page. Check the link by opening it in the Facebook app. You can fix it by sending `/remove N` and adding it again. The warning is sent once. `/status` shows current problems.
+The bot sends this when a search found nothing 3 checks in a row. Usually the link is wrong or Facebook changed its page. (Login problems get their own message, above.) Check the link by opening it in the Facebook app. You can fix it by sending `/remove N` and adding it again. The warning is sent once. `/status` shows current problems.
 
 ### It stopped after a long time
 
-GitHub turns off scheduled runs when a repo has had no activity for 60 days. To turn them back on:
+GitHub may pause scheduled runs after about 60 days without activity in the
+repo (for example, nobody changing its files). The bot's own runs may not
+count, so this can happen even when everything works.
+
+How to notice: alerts stop, and your commands get no reply, or a `/status`
+reply shows a **Last check** time from days or weeks ago. In the **Actions**
+tab, the newest **Marketplace watch** run is old.
+
+To turn it back on:
 
 1. Open your repo and tap the **Actions** tab.
 2. Tap **Marketplace watch**.
 3. Tap **Enable workflow** at the top.
-
-The bot saves your searches each time it runs, so that counts as activity. This usually only happens if it has been broken for a long time.
 
 ## Later: faster alerts
 
