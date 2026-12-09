@@ -81,10 +81,13 @@ jobs:
 
       - name: Decrypt Facebook login
         if: steps.config.outputs.ready == 'true' && env.FB_PASSWORD != ''
+        env:
+          # Token + password: someone who learns only one of them can't read the cache.
+          SESSION_KEY: ${{ secrets.TELEGRAM_TOKEN }}${{ secrets.FB_PASSWORD }}
         run: |
           set -uo pipefail
           if [ -f fb-session.json.enc ]; then
-            if ! openssl enc -d -aes-256-cbc -pbkdf2 -pass env:FB_PASSWORD \
+            if ! openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:SESSION_KEY \
                 -in fb-session.json.enc -out fb-session.json; then
               echo "Could not decrypt the saved Facebook login; starting fresh."
               rm -f fb-session.json
@@ -99,10 +102,12 @@ jobs:
       - name: Encrypt Facebook login
         id: encrypt
         if: always() && steps.config.outputs.ready == 'true' && env.FB_PASSWORD != ''
+        env:
+          SESSION_KEY: ${{ secrets.TELEGRAM_TOKEN }}${{ secrets.FB_PASSWORD }}
         run: |
           set -euo pipefail
           if [ -f fb-session.json ]; then
-            openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:FB_PASSWORD \
+            openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -pass env:SESSION_KEY \
               -in fb-session.json -out fb-session.json.enc
             echo "saved=true" >> "$GITHUB_OUTPUT"
           fi
