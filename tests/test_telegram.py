@@ -114,3 +114,33 @@ def test_get_updates(calls):
     url, kw = calls["get"][0]
     assert "getUpdates" in url
     assert kw["params"] == {"offset": 7, "timeout": 0} and kw["timeout"] == 20
+
+
+class _Resp:
+    def __init__(self, status):
+        self.status_code = status
+
+    def raise_for_status(self):
+        raise requests.HTTPError(f"{self.status_code} for url https://api.telegram.org/bot123:SECRETxyz/x",
+                                 response=self)
+
+
+@pytest.mark.parametrize("status,expected", [
+    (401, "TELEGRAM_TOKEN secret is wrong"),
+    (404, "TELEGRAM_TOKEN secret is wrong"),
+    (500, "HTTP 500"),
+])
+def test_http_errors_explain_cause_without_token(monkeypatch, status, expected):
+    monkeypatch.setattr(requests, "get", lambda url, **kw: _Resp(status))
+    with pytest.raises(requests.RequestException) as e:
+        Telegram("123:SECRETxyz", "1").get_updates(0)
+    assert expected in str(e.value)
+    assert "SECRETxyz" not in str(e.value)
+
+
+def test_bad_chat_id_explained(monkeypatch):
+    monkeypatch.setattr(requests, "post", lambda url, **kw: _Resp(400))
+    with pytest.raises(requests.RequestException) as e:
+        Telegram("123:SECRETxyz", "1").send("hi")
+    assert "TELEGRAM_CHAT_ID" in str(e.value)
+    assert "SECRETxyz" not in str(e.value)

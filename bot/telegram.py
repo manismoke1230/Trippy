@@ -37,6 +37,20 @@ def own_messages(updates: list[dict], chat_id: str) -> list[str]:
     return [text for text in texts if text is not None]
 
 
+def _describe(method: str, error: requests.RequestException) -> str:
+    """A one-line, token-free explanation of a failed Telegram call."""
+    status = getattr(getattr(error, "response", None), "status_code", None)
+    if status in (401, 404):
+        hint = "the TELEGRAM_TOKEN secret is wrong; copy the token from @BotFather again"
+    elif status == 400 and method != "getUpdates":
+        hint = "check the TELEGRAM_CHAT_ID secret, and send your bot a message first"
+    elif status is not None:
+        hint = f"HTTP {status}"
+    else:
+        hint = type(error).__name__
+    return f"Telegram {method} failed ({hint})"
+
+
 class Telegram:
     def __init__(self, token: str, chat_id: str):
         self._token = token
@@ -52,9 +66,7 @@ class Telegram:
             resp.raise_for_status()
             return resp
         except requests.RequestException as e:
-            raise requests.RequestException(
-                f"Telegram {method} failed ({type(e).__name__})"
-            ) from None
+            raise requests.RequestException(_describe(method, e)) from None
 
     def get_updates(self, offset: int) -> list[dict]:
         resp = self._request(
