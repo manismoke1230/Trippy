@@ -1,0 +1,272 @@
+import pytest
+import requests
+
+from bot import main as main_mod
+from bot.main import run_once
+from bot.models import Listing, Watch
+from bot.sources.base import SourceError
+from bot.state import State, load_state
+
+URL = "https://www.facebook.com/marketplace/toronto/search?query=civic"
+CHAT = "42"
+
+
+def listing(i, title="Honda Civic", price=3000):
+    return Listing(id=i, title=title, price=price, location="Toronto",
+                   url=f"https://fb/{i}", image=None, source="facebook")
+
+
+class FakeTelegram:
+    chat_id = CHAT
+
+    def __init__(self, updates=None):
+        self.updates = updates or []
+        self.sent = []
+        self.alerts = []
+        self.offsets = []
+
+    def get_updates(self, offset):
+        self.offsets.append(offset)
+        return self.updates
+
+    def send(self, text):
+        self.sent.append(text)
+
+    def send_alert(self, lst, watch):
+        self.alerts.append((lst.id, watch.id))
+
+
+class FakeSource:
+    name = "facebook"
+
+    def __init__(self, results=None):
+        self.results = results or {}  # watch id -> list or Exception
+        self.fetched = []
+
+    def fetch(self, watch):
+        self.fetched.append(watch.id)
+        r = self.results.get(watch.id, [])
+        if isinstance(r, Exception):
+            raise r
+        return r
+
+
+def update(uid, text, chat=CHAT):
+    return {"update_id": uid, "message": {"chat": {"id": int(chat)}, "text": text}}
+
+
+def state_with(*watches, **kw):
+    s = State()
+    for w in watches:
+        s.watches.append(w)
+        s.next_id = max(s.next_id, w.id + 1)
+    for k, v in kw.items():
+        setattr(s, k, v)
+    return s
+
+
+def watch(i=1, **kw):
+    kw.setdefault("primed", True)
+    return Watch(id=i, name=f"W{i}", url=URL, **kw)
+
+
+def test_command_processed_and_offset_advanced():
+    s = State(tg_offset=5)
+    tg = FakeTelegram([update(7, "/help"), update(8, "/list")])
+    run_once(s, tg, {"facebook": FakeSource()}, "t")
+    assert tg.offsets == [5]
+    assert s.tg_offset == 9
+    assert len(tg.sent) == 2
+
+
+def test_other_chat_ignored():
+    s = State()
+    tg = FakeTelegram([update(3, f"/add {URL} name: X", chat="999")])
+    run_once(s, tg, {"facebook": FakeSource()}, "t")
+    assert s.watches == [] and tg.sent == []
+    assert s.tg_offset == 4
+
+
+def test_watch_added_by_command_is_primed_same_run():
+    s = State()
+    tg = FakeTelegram([update(1, f"/add {URL} name: Civic")])
+    src = FakeSource({1: [listing("a")]})
+    run_once(s, tg, {"facebook": src}, "t")
+    assert src.fetched == [1]
+    assert tg.alerts == []
+    assert s.watches[0].primed
+    assert s.seen["1"] == ["a"]
+    assert any("Now watching Civic" in m for m in tg.sent)
+
+
+def test_first_run_primes_without_alerts():
+    s = state_with(watch(primed=False))
+    tg = FakeTelegram()
+    run_once(s, tg, {"facebook": FakeSource({1: [listing("a"), listing("b")]})}, "t")
+    assert tg.alerts == []
+    assert s.watches[0].primed
+    assert s.seen["1"] == ["a", "b"]
+    assert any("Now watching W1" in m for m in tg.sent)
+
+
+def test_new_matching_listing_alerted_once():
+    s = state_with(watch())
+    tg = FakeTelegram()
+    src = FakeSource({1: [listing("a")]})
+    run_once(s, tg, {"facebook": src}, "t1")
+    run_once(s, tg, {"facebook": src}, "t2")
+    assert tg.alerts == [("a", 1)]
+
+
+def test_filtered_listing_not_alerted_but_marked_seen():
+    s = state_with(watch(exclude=["parts"]))
+    tg = FakeTelegram()
+    run_once(s, tg, {"facebook": FakeSource({1: [listing("a", title="Civic for parts")]})}, "t")
+    assert tg.alerts == []
+    assert s.seen["1"] == ["a"]
+
+
+def test_paused_watch_not_fetched():
+    s = state_with(watch(paused=True))
+    src = FakeSource({1: [listing("a")]})
+    run_once(s, FakeTelegram(), {"facebook": src}, "t")
+    assert src.fetched == []
+
+
+def test_source_error_does_not_stop_other_watches():
+    s = state_with(watch(1), watch(2))
+    tg = FakeTelegram()
+    src = FakeSource({1: SourceError("login wall"), 2: [listing("b")]})
+    run_once(s, tg, {"facebook": src}, "t")
+    assert src.fetched == [1, 2]
+    assert s.watches[0].bad_runs == 1
+    assert tg.alerts == [("b", 2)]
+
+
+def test_unexpected_exception_counts_as_bad_run():
+    s = state_with(watch(1), watch(2))
+    src = FakeSource({1: RuntimeError("boom"), 2: [listing("b")]})
+    run_once(s, FakeTelegram(), {"facebook": src}, "t")
+    assert s.watches[0].bad_runs == 1
+    assert s.watches[1].bad_runs == 0
+
+
+def test_unknown_source_is_bad_run_with_problem():
+    s = state_with(watch(1, source="craigslist", bad_runs=2))
+    tg = FakeTelegram()
+    run_once(s, tg, {"facebook": FakeSource()}, "t")
+    assert s.watches[0].bad_runs == 3
+    assert any("craigslist" in m for m in tg.sent)
+    assert any("craigslist" in p for p in s.problems)
+
+
+def test_warning_sent_once_after_three_bad_runs():
+    s = state_with(watch())
+    tg = FakeTelegram()
+    src = FakeSource({1: SourceError("login wall")})
+    for n in range(5):
+        run_once(s, tg, {"facebook": src}, f"t{n}")
+    assert len(tg.sent) == 1
+    assert "W1" in tg.sent[0] and "login wall" in tg.sent[0]
+    assert s.watches[0].warned
+    assert len(s.problems) == 1 and "W1" in s.problems[0]
+
+
+def test_empty_results_warning_text():
+    s = state_with(watch(bad_runs=2))
+    tg = FakeTelegram()
+    run_once(s, tg, {"facebook": FakeSource({1: []})}, "t")
+    assert "found no listings 3 checks in a row" in tg.sent[0]
+
+
+def test_warning_resets_after_recovery():
+    s = state_with(watch())
+    tg = FakeTelegram()
+    src = FakeSource({1: SourceError("x")})
+    for n in range(3):
+        run_once(s, tg, {"facebook": src}, "t")
+    src.results[1] = [listing("a")]
+    run_once(s, tg, {"facebook": src}, "t")
+    w = s.watches[0]
+    assert w.bad_runs == 0 and not w.warned and s.problems == []
+    src.results[1] = SourceError("x")
+    for n in range(3):
+        run_once(s, tg, {"facebook": src}, "t")
+    assert len([m for m in tg.sent if "W1" in m]) == 2
+
+
+def test_alerted_listings_marked_seen_even_if_send_fails():
+    class Flaky(FakeTelegram):
+        def send_alert(self, lst, watch):
+            if lst.id == "b":
+                raise requests.RequestException("down")
+            super().send_alert(lst, watch)
+
+    s = state_with(watch())
+    src = FakeSource({1: [listing("a"), listing("b")]})
+    with pytest.raises(requests.RequestException):
+        run_once(s, Flaky(), {"facebook": src}, "t")
+    assert "a" in s.seen["1"] and "b" not in s.seen["1"]
+
+
+def test_last_run_set():
+    s = State()
+    run_once(s, FakeTelegram(), {"facebook": FakeSource()}, "2026-01-01T00:00:00Z")
+    assert s.last_run == "2026-01-01T00:00:00Z"
+
+
+class FakeFB:
+    name = "facebook"
+    instances = []
+
+    def __init__(self, **kw):
+        self.kw = kw
+        FakeFB.instances.append(self)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def fetch(self, watch):
+        return []
+
+
+def patch_main(monkeypatch, tg_cls):
+    monkeypatch.setattr(main_mod, "Telegram", tg_cls)
+    monkeypatch.setattr(main_mod, "FacebookSource", FakeFB)
+    monkeypatch.setenv("TELEGRAM_TOKEN", "SECRET-TOKEN")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", CHAT)
+    FakeFB.instances.clear()
+
+
+def test_main_missing_env_returns_1_without_browser(monkeypatch, capsys, tmp_path):
+    patch_main(monkeypatch, FakeTelegram)
+    monkeypatch.delenv("TELEGRAM_TOKEN")
+    assert main_mod.main(["--state", str(tmp_path / "s.json")]) == 1
+    assert "TELEGRAM_TOKEN" in capsys.readouterr().err
+    assert FakeFB.instances == []
+
+
+def test_main_saves_state(monkeypatch, tmp_path):
+    patch_main(monkeypatch, lambda token, chat_id: FakeTelegram([update(1, "/help")]))
+    path = tmp_path / "sub" / "s.json"
+    assert main_mod.main(["--state", str(path), "--session", "sess.json"]) == 0
+    st = load_state(path)
+    assert st.tg_offset == 2 and st.last_run
+    assert str(FakeFB.instances[0].kw["session_path"]) == "sess.json"
+
+
+def test_main_telegram_failure_returns_1_and_still_saves(monkeypatch, tmp_path, capsys):
+    class Down(FakeTelegram):
+        def get_updates(self, offset):
+            raise requests.RequestException("connection failed")
+
+    patch_main(monkeypatch, lambda token, chat_id: Down())
+    path = tmp_path / "s.json"
+    assert main_mod.main(["--state", str(path)]) == 1
+    err = capsys.readouterr().err
+    assert "SECRET-TOKEN" not in err and "Traceback" not in err
+    assert len(err.strip().splitlines()) == 1
+    assert path.exists()
