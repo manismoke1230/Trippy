@@ -144,6 +144,10 @@ The first time, the bot says it is watching. It does not alert for listings that
 3. Check that the secrets are spelled exactly: `TELEGRAM_TOKEN` and `TELEGRAM_CHAT_ID`. The token must have no spaces.
 4. Make sure you sent the bot a message first (step 2).
 
+### Green check, but no messages
+
+The check ran, but it stopped right away because the secrets are missing. Open the run, tap **Check setup**, and you will see "Not set up yet". Add `TELEGRAM_TOKEN` and `TELEGRAM_CHAT_ID` as in step 4. Check the spelling exactly.
+
 ### Facebook login or "security check" message
 
 Facebook does not trust the bot's login. Open Facebook with the spare account and approve the login ("Was this you?"). If it asks for a code or photo check, do it in the app. If it still fails, try again in a day, or use a different spare account. Do not use your main account.

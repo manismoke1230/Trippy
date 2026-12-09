@@ -25,9 +25,23 @@ jobs:
       FB_EMAIL: ${{ secrets.FB_EMAIL }}
       FB_PASSWORD: ${{ secrets.FB_PASSWORD }}
     steps:
+      - name: Check setup
+        id: config
+        env:
+          HAVE_TOKEN: ${{ secrets.TELEGRAM_TOKEN != '' }}
+          HAVE_CHAT: ${{ secrets.TELEGRAM_CHAT_ID != '' }}
+        run: |
+          if [ "$HAVE_TOKEN" = "true" ] && [ "$HAVE_CHAT" = "true" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Not set up yet: add the TELEGRAM_TOKEN and TELEGRAM_CHAT_ID secrets - see README"
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/checkout@v4
+        if: steps.config.outputs.ready == 'true'
 
       - name: Get saved watches (state branch)
+        if: steps.config.outputs.ready == 'true'
         run: |
           set -euo pipefail
           git config --global user.name "github-actions[bot]"
@@ -40,21 +54,25 @@ jobs:
           fi
 
       - uses: actions/setup-python@v5
+        if: steps.config.outputs.ready == 'true'
         with:
           python-version: "3.12"
           cache: pip
 
       - run: pip install -r requirements.txt
+        if: steps.config.outputs.ready == 'true'
 
       - uses: actions/cache@v4
+        if: steps.config.outputs.ready == 'true'
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('requirements.txt') }}
 
       - run: python -m playwright install --with-deps chromium
+        if: steps.config.outputs.ready == 'true'
 
       - name: Restore Facebook login (encrypted)
-        if: env.FB_PASSWORD != ''
+        if: steps.config.outputs.ready == 'true' && env.FB_PASSWORD != ''
         uses: actions/cache/restore@v4
         with:
           path: fb-session.json.enc
@@ -62,7 +80,7 @@ jobs:
           restore-keys: fb-session-
 
       - name: Decrypt Facebook login
-        if: env.FB_PASSWORD != ''
+        if: steps.config.outputs.ready == 'true' && env.FB_PASSWORD != ''
         run: |
           set -uo pipefail
           if [ -f fb-session.json.enc ]; then
@@ -75,11 +93,12 @@ jobs:
           fi
 
       - name: Check Marketplace
+        if: steps.config.outputs.ready == 'true'
         run: python -m bot.main --state state-data/state.json --session fb-session.json
 
       - name: Encrypt Facebook login
         id: encrypt
-        if: always() && env.FB_PASSWORD != ''
+        if: always() && steps.config.outputs.ready == 'true' && env.FB_PASSWORD != ''
         run: |
           set -euo pipefail
           if [ -f fb-session.json ]; then
@@ -89,14 +108,14 @@ jobs:
           fi
 
       - name: Save Facebook login (encrypted)
-        if: always() && steps.encrypt.outputs.saved == 'true'
+        if: always() && steps.config.outputs.ready == 'true' && steps.encrypt.outputs.saved == 'true'
         uses: actions/cache/save@v4
         with:
           path: fb-session.json.enc
           key: fb-session-${{ github.run_id }}
 
       - name: Save watches (state branch)
-        if: always()
+        if: always() && steps.config.outputs.ready == 'true'
         run: |
           set -euo pipefail
           [ -f state-data/state.json ] || exit 0
