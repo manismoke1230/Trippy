@@ -1,6 +1,6 @@
 """Turn Telegram command text into changes to saved watches (pure, no I/O)."""
 import re
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlunparse
 
 from bot.filters import parse_price
 from bot.models import Watch
@@ -28,6 +28,11 @@ _URL_ERROR = (
     "That doesn't look like a Facebook Marketplace link. Send a "
     "facebook.com/marketplace/... or facebook.com/share/... link (or fb.me/...)."
 )
+_ITEM_ERROR = (
+    "That's a link to one listing. Open Marketplace, set up your search and filters, "
+    "then share/copy that search page's link."
+)
+_MOBILE_HOSTS = {"m.facebook.com", "web.facebook.com"}
 
 
 def _valid_url(url: str) -> bool:
@@ -41,6 +46,14 @@ def _valid_url(url: str) -> bool:
     if host == "fb.me":
         return True
     return p.path.startswith(("/marketplace", "/share"))
+
+
+def _desktop_url(url: str) -> str:
+    """m./web.facebook.com links -> www.facebook.com (the parser expects desktop pages)."""
+    p = urlparse(url)
+    if (p.hostname or "").lower() in _MOBILE_HOSTS:
+        return urlunparse(p._replace(netloc="www.facebook.com"))
+    return url
 
 
 def _parse_options(text: str) -> dict[str, str] | None:
@@ -67,6 +80,9 @@ def _add(arg: str, state: State) -> str:
     url = parts[0]
     if not _valid_url(url):
         return _URL_ERROR
+    if urlparse(url).path.startswith("/marketplace/item/"):
+        return _ITEM_ERROR
+    url = _desktop_url(url)
     opts = _parse_options(parts[1] if len(parts) > 1 else "")
     if opts is None:
         return "I couldn't understand the text after the link. Options look like 'max price: 8k'. See /help."

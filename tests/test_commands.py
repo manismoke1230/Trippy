@@ -169,3 +169,23 @@ def test_help_and_unknown():
         for cmd in ("/add", "/list", "/remove", "/pause", "/resume", "/status", "/help"):
             assert cmd in reply
         assert "exclude:" in reply and "max price:" in reply
+
+
+def test_add_rejects_single_listing_link():
+    s = make_state()
+    for url in ("https://www.facebook.com/marketplace/item/1234567890123456/?ref=share",
+                "https://m.facebook.com/marketplace/item/1234567890123456/"):
+        reply = handle_command(f"/add {url}", s)
+        assert "one listing" in reply
+        assert "search" in reply
+    assert s.watches == [] and s.next_id == 1
+
+
+def test_add_rewrites_mobile_hosts_to_desktop():
+    s = make_state()
+    handle_command("/add https://m.facebook.com/marketplace/toronto/search?query=civic", s)
+    handle_command("/add https://web.facebook.com/share/abc123/", s)
+    assert [w.url for w in s.watches] == [
+        "https://www.facebook.com/marketplace/toronto/search?query=civic",
+        "https://www.facebook.com/share/abc123/",
+    ]
