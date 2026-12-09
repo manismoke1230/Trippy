@@ -4,9 +4,9 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from bot.commands import handle_command
+from bot.commands import LOGIN_PROBLEM, handle_command
 from bot.filters import matches
-from bot.sources.base import SourceError
+from bot.sources.base import LoginError, SourceError
 from bot.sources.facebook import FacebookSource
 from bot.state import State, load_state, mark_seen, save_state
 from bot.telegram import Telegram, own_text
@@ -16,15 +16,24 @@ EMPTY_REASON = (
     f"found no listings {BAD_RUN_LIMIT} checks in a row — "
     "the link may be wrong or Facebook changed its page"
 )
+LOGIN_PAUSE_NOTE = (
+    "I've paused Facebook logins so the account doesn't get flagged. Fix it (e.g. approve "
+    "the login in the Facebook app on your phone), then send /login."
+)
 
 
 def _check(watch, sources):
-    """Fetch a watch's listings; return (listings, failure reason or None)."""
+    """Fetch a watch's listings; return (listings, failure reason or None).
+
+    LoginError is raised, not returned: run_once pauses logins for it.
+    """
     source = sources.get(watch.source)
     if source is None:
         return [], f"unknown source '{watch.source}'"
     try:
         listings = source.fetch(watch)
+    except LoginError:
+        raise
     except SourceError as e:
         return [], str(e)
     except Exception as e:
@@ -56,18 +65,34 @@ def _handle_commands(state: State, tg) -> None:
             print(f"Could not send a command reply: {_one_line(e)}", file=sys.stderr)
 
 
+def _keep_warning(watch, state: State, problems: dict[int, str]) -> None:
+    """A watch not checked this run keeps its existing warning visible in /status."""
+    for line in state.problems:
+        if watch.warned and line.startswith(f"{watch.name}: "):
+            problems[watch.id] = line
+
+
 def run_once(state: State, tg, sources: dict, now: str) -> None:
     _handle_commands(state, tg)
+    for source in sources.values():
+        source.allow_login = state.login_blocked is None
 
     problems: dict[int, str] = {}
+    stop = False
     for watch in state.watches:
-        if watch.paused:
-            # keep an existing warning visible in /status
-            for line in state.problems:
-                if watch.warned and line.startswith(f"{watch.name}: "):
-                    problems[watch.id] = line
+        if watch.paused or stop:
+            _keep_warning(watch, state, problems)
             continue
-        listings, reason = _check(watch, sources)
+        try:
+            listings, reason = _check(watch, sources)
+        except LoginError as e:
+            _keep_warning(watch, state, problems)
+            if state.login_blocked is None:
+                # Tell the user right away and stop: retrying would re-submit the password.
+                state.login_blocked = str(e)
+                tg.send(f"⚠️ {e}\n\n{LOGIN_PAUSE_NOTE}")
+                stop = True
+            continue  # already paused: skip quietly, not a bad run
         if reason is not None:
             watch.bad_runs += 1
             if watch.bad_runs >= BAD_RUN_LIMIT:
@@ -94,6 +119,8 @@ def run_once(state: State, tg, sources: dict, now: str) -> None:
         mark_seen(state, watch.id, ids)
 
     state.problems = list(problems.values())
+    if state.login_blocked is not None:
+        state.problems.insert(0, f"{LOGIN_PROBLEM}{state.login_blocked} Send /login once it's fixed.")
     state.last_run = now
 
 

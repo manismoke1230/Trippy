@@ -14,6 +14,7 @@ def test_roundtrip(tmp_path):
         next_id=2,
         last_run="2026-01-01T00:00:00",
         problems=["p"],
+        login_blocked="Facebook login failed.",
     )
     path = tmp_path / "sub" / "state.json"
     save_state(s, path)

@@ -166,7 +166,7 @@ def test_help_and_unknown():
     s = make_state()
     for text in ("/help", "hello there", "/bogus", ""):
         reply = handle_command(text, s)
-        for cmd in ("/add", "/list", "/remove", "/pause", "/resume", "/status", "/help"):
+        for cmd in ("/add", "/list", "/remove", "/pause", "/resume", "/status", "/login", "/help"):
             assert cmd in reply
         assert "exclude:" in reply and "max price:" in reply
 
@@ -189,3 +189,26 @@ def test_add_rewrites_mobile_hosts_to_desktop():
         "https://www.facebook.com/marketplace/toronto/search?query=civic",
         "https://www.facebook.com/share/abc123/",
     ]
+
+
+def test_login_clears_pause():
+    s = make_state()
+    s.login_blocked = "Facebook login failed."
+    s.problems = ["Facebook logins are paused: Facebook login failed.", "W1: broken"]
+    reply = handle_command("/login", s)
+    assert s.login_blocked is None
+    assert s.problems == ["W1: broken"]
+    assert reply == "OK — I'll try logging into Facebook again on the next check."
+
+
+def test_login_when_not_paused():
+    s = make_state()
+    reply = handle_command("/login", s)
+    assert s.login_blocked is None
+    assert "not paused" in reply.lower() or "nothing" in reply.lower()
+
+
+def test_status_shows_login_pause():
+    s = make_state()
+    s.problems = ["Facebook logins are paused: Facebook login failed."]
+    assert "logins are paused" in handle_command("/status", s)

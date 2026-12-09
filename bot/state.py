@@ -15,6 +15,8 @@ class State:
     next_id: int = 1
     last_run: str | None = None
     problems: list[str] = field(default_factory=list)
+    # Why Facebook logins are paused (a user-facing message, never a secret); None = allowed.
+    login_blocked: str | None = None
 
 
 def _known(cls, data: dict) -> dict:

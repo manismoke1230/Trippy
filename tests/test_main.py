@@ -4,7 +4,7 @@ import requests
 from bot import main as main_mod
 from bot.main import run_once
 from bot.models import Listing, Watch
-from bot.sources.base import SourceError
+from bot.sources.base import LoginError, SourceError
 from bot.state import State, load_state
 
 URL = "https://www.facebook.com/marketplace/toronto/search?query=civic"
@@ -42,9 +42,11 @@ class FakeSource:
     def __init__(self, results=None):
         self.results = results or {}  # watch id -> list or Exception
         self.fetched = []
+        self.allow_login_seen = []
 
     def fetch(self, watch):
         self.fetched.append(watch.id)
+        self.allow_login_seen.append(getattr(self, "allow_login", None))
         r = self.results.get(watch.id, [])
         if isinstance(r, Exception):
             raise r
@@ -232,6 +234,57 @@ def test_alerted_listings_marked_seen_even_if_send_fails():
     with pytest.raises(requests.RequestException):
         run_once(s, Flaky(), {"facebook": src}, "t")
     assert "a" in s.seen["1"] and "b" not in s.seen["1"]
+
+
+REASON = "Facebook login failed. Check the FB_EMAIL and FB_PASSWORD secrets."
+
+
+def test_login_error_pauses_logins_and_tells_user_once():
+    s = state_with(watch(1), watch(2), watch(3))
+    tg = FakeTelegram()
+    src = FakeSource({1: [listing("a")], 2: LoginError(REASON), 3: [listing("c")]})
+    run_once(s, tg, {"facebook": src}, "t")
+    assert src.allow_login_seen == [True, True]
+    assert src.fetched == [1, 2]  # stops checking the remaining watches
+    assert s.login_blocked == REASON
+    assert len(tg.sent) == 1
+    msg = tg.sent[0]
+    assert REASON in msg and "paused Facebook logins" in msg and "/login" in msg
+    assert s.watches[1].bad_runs == 0  # the login pause is the warning, not a bad run
+    assert any("paused" in p and REASON in p for p in s.problems)
+
+
+def test_while_logins_paused_no_messages_no_bad_runs_no_login_attempts():
+    s = state_with(watch(1), watch(2), login_blocked=REASON)
+    tg = FakeTelegram()
+    src = FakeSource({1: LoginError("paused"), 2: [listing("b")]})
+    for n in range(4):
+        run_once(s, tg, {"facebook": src}, f"t{n}")
+    assert tg.sent == []
+    assert src.allow_login_seen == [False] * 8
+    assert s.watches[0].bad_runs == 0 and not s.watches[0].warned
+    assert tg.alerts == [("b", 2)]  # a still-working saved session keeps alerts coming
+    assert s.login_blocked == REASON  # only /login clears it
+    assert len(s.problems) == 1 and REASON in s.problems[0]
+
+
+def test_login_pause_keeps_other_watch_warnings_in_status():
+    s = state_with(watch(1, bad_runs=3, warned=True), watch(2), login_blocked=REASON,
+                   problems=["W1: found nothing"])
+    src = FakeSource({1: LoginError("paused"), 2: [listing("b")]})
+    run_once(s, FakeTelegram(), {"facebook": src}, "t")
+    assert "W1: found nothing" in s.problems
+
+
+def test_login_command_resumes_logins_same_run():
+    s = state_with(watch(1), login_blocked=REASON, problems=[f"Facebook logins are paused: {REASON}"])
+    tg = FakeTelegram([update(1, "/login")])
+    src = FakeSource({1: [listing("a")]})
+    run_once(s, tg, {"facebook": src}, "t")
+    assert s.login_blocked is None
+    assert src.allow_login_seen == [True]
+    assert s.problems == []
+    assert "try logging into Facebook again" in tg.sent[0]
 
 
 def test_last_run_set():

@@ -20,7 +20,11 @@ HELP = """Commands:
   e.g. /resume 1
 /status - last check and problems
   e.g. /status
+/login - try logging into Facebook again after fixing a login problem
+  e.g. /login
 /help - this message"""
+
+LOGIN_PROBLEM = "Facebook logins are paused: "
 
 _HOSTS = {"facebook.com", "www.facebook.com", "m.facebook.com", "web.facebook.com", "fb.me"}
 _KEY_RE = re.compile(r"(?<!\w)(name|exclude|must|min\s+price|max\s+price)\s*:", re.I)
@@ -165,6 +169,14 @@ def _status(state: State) -> str:
     return "\n".join(lines)
 
 
+def _login(state: State) -> str:
+    if state.login_blocked is None:
+        return "Facebook logins aren't paused, so there's nothing to do."
+    state.login_blocked = None
+    state.problems = [p for p in state.problems if not p.startswith(LOGIN_PROBLEM)]
+    return "OK — I'll try logging into Facebook again on the next check."
+
+
 def handle_command(text: str, state: State) -> str:
     parts = text.strip().split(None, 1)
     if not parts or not parts[0].startswith("/"):
@@ -178,6 +190,8 @@ def handle_command(text: str, state: State) -> str:
         return _list(state)
     if cmd == "status":
         return _status(state)
+    if cmd == "login":
+        return _login(state)
     if cmd in ("remove", "pause", "resume"):
         idx = _pick(arg, state)
         if isinstance(idx, str):

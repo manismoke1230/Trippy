@@ -12,9 +12,10 @@ from playwright.sync_api import sync_playwright
 
 from bot.filters import CURRENCY_RE, parse_price
 from bot.models import Listing, Watch
-from bot.sources.base import SourceError
+from bot.sources.base import LoginError, SourceError
 
 LOGIN_URL = "https://www.facebook.com/login/"
+SITE_URL = "https://www.facebook.com/"
 TIMEOUT_MS = 30_000
 _ITEM_RE = re.compile(r"/marketplace/item/(\d+)")
 _MILEAGE_RE = re.compile(r"\d[\d,.]*\s?K?\s?(?:miles|km)", re.IGNORECASE)
@@ -26,7 +27,7 @@ NEEDS_LOGIN = (
 )
 SECURITY_CHECK = (
     "Facebook wants a security check for the bot's account. Log into that account "
-    "on your phone, approve the login, then run the bot again."
+    "in the Facebook app on your phone and approve the login."
 )
 LOGIN_FAILED = (
     "Facebook login failed. Check the FB_EMAIL and FB_PASSWORD secrets, or log into "
@@ -34,8 +35,9 @@ LOGIN_FAILED = (
 )
 STILL_WALLED = (
     "Facebook still shows a login page after logging in. Log into the bot's account "
-    "on your phone to check it, then run the bot again."
+    "on your phone to check it."
 )
+LOGIN_PAUSED = "Facebook wants a login, but logins are paused until you send /login."
 
 
 class _PageParser(HTMLParser):
@@ -149,7 +151,7 @@ def _is_login_url(url: str) -> bool:
 
 def _raise_if_security_check(url: str) -> None:
     if _SECURITY_RE.search(urlsplit(url).path):
-        raise SourceError(SECURITY_CHECK)
+        raise LoginError(SECURITY_CHECK)
 
 
 def _first_line(error: Exception) -> str:
@@ -161,6 +163,7 @@ class FacebookSource:
     """Facebook Marketplace. Use as a context manager: one browser for the whole run."""
 
     name = "facebook"
+    allow_login = True  # run_once sets False while logins are paused
 
     def __init__(self, session_path: Path | None = None, email: str | None = None,
                  password: str | None = None):
@@ -169,7 +172,7 @@ class FacebookSource:
         self._password = password
         self._playwright = self._browser = self._context = None
         self._logged_in = False
-        self._login_error: SourceError | None = None
+        self._login_error: LoginError | None = None
 
     def __enter__(self):
         self._playwright = sync_playwright().start()
@@ -221,7 +224,7 @@ class FacebookSource:
                     self._log_in(page)
                     html = self._open(page, watch.url)
                     if html is None:
-                        raise SourceError(STILL_WALLED)
+                        raise LoginError(STILL_WALLED)
                 return parse_listings(html)
             finally:
                 page.close()
@@ -250,22 +253,28 @@ class FacebookSource:
         return None if is_login_wall(html) else html
 
     def _log_in(self, page) -> None:
-        """Log in at most once per run; a failure is remembered and re-raised."""
+        """Log in at most once per run, and only if allowed; a failure is remembered and re-raised."""
+        if not self.allow_login:
+            raise LoginError(LOGIN_PAUSED)
         if self._login_error:
             raise self._login_error
         if self._logged_in:
-            raise SourceError(STILL_WALLED)
+            raise LoginError(STILL_WALLED)
         try:
             self._submit_login(page)
         except (SourceError, PlaywrightError) as e:
             # Never pass Playwright's text through here: it could echo what was typed.
-            self._login_error = e if isinstance(e, SourceError) else SourceError(LOGIN_FAILED)
+            self._login_error = e if isinstance(e, LoginError) else LoginError(LOGIN_FAILED)
             raise self._login_error from None
         self._logged_in = True
 
+    def _has_login_cookie(self) -> bool:
+        """Facebook sets c_user only once an account is fully logged in."""
+        return any(c.get("name") == "c_user" for c in self._context.cookies(SITE_URL))
+
     def _submit_login(self, page) -> None:
         if not (self._email and self._password):
-            raise SourceError(NEEDS_LOGIN)
+            raise LoginError(NEEDS_LOGIN)
         page.goto(LOGIN_URL, wait_until="domcontentloaded")
         start = page.url
         page.fill('input[name="email"]', self._email)
@@ -274,10 +283,11 @@ class FacebookSource:
         try:
             page.wait_for_url(lambda u: u != start)
         except PlaywrightTimeoutError:
-            raise SourceError(LOGIN_FAILED) from None
+            raise LoginError(LOGIN_FAILED) from None
         _raise_if_security_check(page.url)
-        if is_login_wall(page.content()):
-            raise SourceError(LOGIN_FAILED)
+        # Wrong password, an unknown "confirm it's you" page, ...: no c_user, no login.
+        if not self._has_login_cookie():
+            raise LoginError(LOGIN_FAILED)
         if self._session_path:
             self._context.storage_state(path=self._session_path)
 

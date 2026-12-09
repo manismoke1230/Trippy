@@ -8,7 +8,7 @@ from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from bot.models import Watch
 from bot.sources import SOURCES
 from bot.sources import facebook
-from bot.sources.base import SourceError
+from bot.sources.base import LoginError, SourceError
 from bot.sources.facebook import (
     FacebookSource,
     is_login_wall,
@@ -172,6 +172,7 @@ def test_sources_registry():
 
 HOME = "https://www.facebook.com/"
 CHECKPOINT = "https://www.facebook.com/checkpoint/?next=https%3A%2F%2Fwww.facebook.com%2F"
+_SECURITY = "/checkpoint"
 
 
 class FakeSite:
@@ -180,7 +181,8 @@ class FakeSite:
     def __init__(self, open=False, after_login=HOME):
         self.open = open
         self.after_login = after_login
-        self.logged_in = False
+        self.overlay = False  # wall with a login form on the page itself, no redirect
+        self.logged_in = False  # the browser holds a c_user cookie
         self.visited = []
         self.filled = {}
         self.submits = 0
@@ -194,6 +196,8 @@ class FakeSite:
             return url, LOGIN_HTML
         if self.open or self.logged_in:
             return url, SEARCH_HTML
+        if self.overlay:
+            return url, LOGIN_HTML
         return "https://www.facebook.com/login/?next=https%3A%2F%2Fwww.facebook.com%2Fmarketplace%2F", LOGIN_HTML
 
     def submit(self):
@@ -203,7 +207,9 @@ class FakeSite:
             return HOME, "<html><body>News Feed</body></html>"
         if urlsplit(self.after_login).path.startswith("/login"):
             return self.after_login, LOGIN_HTML
-        return self.after_login, "<html><body>Security check</body></html>"
+        if _SECURITY in self.after_login:
+            return self.after_login, "<html><body>Security check</body></html>"
+        return self.after_login, "<html><body>Welcome! Tell us about yourself</body></html>"
 
 
 class FakePage:
@@ -258,6 +264,12 @@ class FakeBrowser:
 
             def set_default_timeout(self, ms):
                 pass
+
+            def cookies(self, urls=None):
+                jar = [{"name": "datr", "value": "x", "domain": ".facebook.com"}]
+                if browser.site.logged_in:
+                    jar.append({"name": "c_user", "value": "1000", "domain": ".facebook.com"})
+                return jar
 
             def storage_state(self, path):
                 browser.saved_to = path
@@ -320,7 +332,7 @@ def test_share_link_reloaded_newest_first(fake, monkeypatch):
 
 def test_walled_without_credentials_explains_secrets(fake):
     with FacebookSource() as source:
-        with pytest.raises(SourceError) as err:
+        with pytest.raises(LoginError) as err:
             source.fetch(watch())
     assert "login" in str(err.value).lower()
     assert "FB_EMAIL" in str(err.value) and "FB_PASSWORD" in str(err.value)
@@ -370,7 +382,7 @@ def test_security_check_after_login(fake, tmp_path):
     fake.site.after_login = CHECKPOINT
     session = tmp_path / "fb-session.json"
     with FacebookSource(session, "spare@example.com", "s3cret") as source:
-        with pytest.raises(SourceError) as err:
+        with pytest.raises(LoginError) as err:
             source.fetch(watch())
     message = str(err.value)
     assert "security check" in message.lower()
@@ -381,7 +393,7 @@ def test_security_check_after_login(fake, tmp_path):
 def test_security_check_with_saved_session(fake):
     fake.site.visit = lambda url: (CHECKPOINT, "<html><body>Security check</body></html>")
     with FacebookSource() as source:
-        with pytest.raises(SourceError, match="(?i)security check"):
+        with pytest.raises(LoginError, match="(?i)security check"):
             source.fetch(watch())
 
 
@@ -390,7 +402,7 @@ def test_failed_login_tried_once_per_run(fake, tmp_path):
     with FacebookSource(tmp_path / "s.json", "spare@example.com", "s3cret") as source:
         errors = []
         for _ in range(2):
-            with pytest.raises(SourceError) as err:
+            with pytest.raises(LoginError) as err:
                 source.fetch(watch())
             errors.append(str(err.value))
     assert fake.site.submits == 1
@@ -402,5 +414,52 @@ def test_failed_login_tried_once_per_run(fake, tmp_path):
 def test_timeout_becomes_source_error(fake):
     fake.site.goto_error = PlaywrightTimeoutError("Page.goto: Timeout 30000ms exceeded.")
     with FacebookSource() as source:
-        with pytest.raises(SourceError, match="(?i)too long"):
+        with pytest.raises(SourceError, match="(?i)too long") as err:
             source.fetch(watch())
+    assert not isinstance(err.value, LoginError)  # not a login problem: logins stay on
+
+
+def test_wrong_password_is_login_error_and_not_saved(fake, tmp_path):
+    # Facebook moves to a new login URL that still shows the form.
+    fake.site.after_login = "https://www.facebook.com/login/?login_attempt=1&lwv=100"
+    session = tmp_path / "fb-session.json"
+    with FacebookSource(session, "spare@example.com", "s3cret") as source:
+        with pytest.raises(LoginError, match="(?i)login failed"):
+            source.fetch(watch())
+    assert fake.site.submits == 1
+    assert not session.exists() and fake.browser.saved_to is None
+
+
+def test_overlay_wall_without_redirect_takes_login_path(fake, tmp_path):
+    fake.site.overlay = True
+    with FacebookSource(tmp_path / "s.json", "spare@example.com", "s3cret") as source:
+        listings = source.fetch(watch())
+    assert by_id(listings) == by_id(parse_listings(SEARCH_HTML))
+    assert fake.site.submits == 1
+
+
+def test_unknown_page_after_login_without_c_user_is_login_error(fake, tmp_path):
+    fake.site.after_login = "https://www.facebook.com/gettingstarted/"
+    session = tmp_path / "fb-session.json"
+    with FacebookSource(session, "spare@example.com", "s3cret") as source:
+        with pytest.raises(LoginError, match="(?i)login failed"):
+            source.fetch(watch())
+    assert not session.exists() and fake.browser.saved_to is None
+
+
+def test_login_not_allowed_never_touches_the_form(fake, tmp_path):
+    with FacebookSource(tmp_path / "s.json", "spare@example.com", "s3cret") as source:
+        assert source.allow_login is True
+        source.allow_login = False
+        with pytest.raises(LoginError):
+            source.fetch(watch())
+    assert fake.site.filled == {} and fake.site.submits == 0
+    assert not any(urlsplit(u).path.startswith("/login") for u in fake.site.visited)
+
+
+def test_saved_session_works_while_logins_not_allowed(fake):
+    fake.site.logged_in = True  # cookies from an earlier run
+    with FacebookSource() as source:
+        source.allow_login = False
+        assert source.fetch(watch())
+    assert fake.site.submits == 0
