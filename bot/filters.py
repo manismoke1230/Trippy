@@ -1,25 +1,31 @@
 import re
+from decimal import Decimal
 
 from bot.models import Listing, Watch
 
-_PRICE_RE = re.compile(r"(\d[\d,]*(?:\.\d+)?)\s*(k)?", re.IGNORECASE)
+_NUM = r"(\d[\d,]*(?:\.\d+)?)(?:\s*([kK])\b)?"
+# Whole string must be price-shaped: "$8,000", "8k", "$ 8,000", or a repeated
+# price such as "$7,500$8,000" (old and new price shown together).
+_PRICE_RE = re.compile(r"\$?\s*" + _NUM + r"(?:\s*\$\s*" + _NUM + r")*")
 
 
 def parse_price(text: str) -> int | None:
     """Parse '$8,000', '8k', '8.5k', '8000', 'Free' into whole dollars.
 
-    Only the first price is used if several are present. Returns None if
-    no price can be found.
+    The whole stripped text must look like a price, so lines such as
+    '2010 Honda Civic' or '120,000 km' return None. If several prices are
+    shown, the first is used. Cents are truncated ('$1,200.50' -> 1200).
     """
-    m = _PRICE_RE.search(text)
-    if m:
-        value = float(m.group(1).replace(",", ""))
-        if m.group(2):
-            value *= 1000
-        return round(value)
-    if "free" in text.lower():
+    text = text.strip()
+    if text.lower() == "free":
         return 0
-    return None
+    m = _PRICE_RE.fullmatch(text)
+    if not m:
+        return None
+    value = Decimal(m.group(1).replace(",", ""))
+    if m.group(2):
+        value *= 1000
+    return int(value)
 
 
 def matches(listing: Listing, watch: Watch) -> bool:

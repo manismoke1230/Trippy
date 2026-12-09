@@ -18,6 +18,17 @@ from bot.models import Listing, Watch
     ("  $1,200  ", 1200),
     ("abc", None),
     ("", None),
+    ("$ 8,000", 8000),
+    ("8 k", 8000),
+    ("$1,200.50", 1200),
+    ("2010 Honda Civic", None),
+    ("Listed 3 days ago", None),
+    ("120,000 km", None),
+    ("5 kids", None),
+    ("8 km", None),
+    ("Brooklyn, NY", None),
+    ("Freeport, TX", None),
+    ("Carefree RV", None),
 ])
 def test_parse_price(text, expected):
     assert parse_price(text) == expected
