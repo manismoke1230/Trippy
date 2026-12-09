@@ -205,6 +205,11 @@ class FacebookSource:
             return None
 
     def __exit__(self, *exc):
+        if self._context is not None:
+            try:
+                self._save_session()  # keep Facebook's refreshed cookies for the next run
+            except (PlaywrightError, OSError):
+                pass
         for closer in (self._context, self._browser):
             if closer is not None:
                 try:
@@ -272,6 +277,13 @@ class FacebookSource:
         """Facebook sets c_user only once an account is fully logged in."""
         return any(c.get("name") == "c_user" for c in self._context.cookies(SITE_URL))
 
+    def _save_session(self) -> None:
+        """Save the cookies, owner-only, but only for a real login (c_user present)."""
+        if self._session_path is None or not self._has_login_cookie():
+            return
+        self._context.storage_state(path=self._session_path)
+        os.chmod(self._session_path, 0o600)
+
     def _submit_login(self, page) -> None:
         if not (self._email and self._password):
             raise LoginError(NEEDS_LOGIN)
@@ -288,8 +300,7 @@ class FacebookSource:
         # Wrong password, an unknown "confirm it's you" page, ...: no c_user, no login.
         if not self._has_login_cookie():
             raise LoginError(LOGIN_FAILED)
-        if self._session_path:
-            self._context.storage_state(path=self._session_path)
+        self._save_session()
 
 
 if __name__ == "__main__":

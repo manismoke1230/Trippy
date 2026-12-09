@@ -348,6 +348,7 @@ def test_login_fallback_saves_session(fake, tmp_path):
     assert sorted(fake.site.filled.values()) == ["s3cret", "spare@example.com"]
     assert fake.site.submits == 1
     assert Path(fake.browser.saved_to) == session and session.exists()
+    assert session.stat().st_mode & 0o777 == 0o600
 
 
 def test_saved_session_loaded_and_chromium_path_used(fake, tmp_path, monkeypatch):
@@ -463,3 +464,32 @@ def test_saved_session_works_while_logins_not_allowed(fake):
         source.allow_login = False
         assert source.fetch(watch())
     assert fake.site.submits == 0
+
+
+def test_logged_in_session_refreshed_on_exit(fake, tmp_path):
+    fake.site.logged_in = True  # the saved cookies still work
+    session = tmp_path / "fb-session.json"
+    with FacebookSource(session, "spare@example.com", "s3cret") as source:
+        assert source.fetch(watch())
+        assert fake.browser.saved_to is None
+    assert Path(fake.browser.saved_to) == session and session.exists()
+    assert session.stat().st_mode & 0o777 == 0o600
+    assert fake.site.submits == 0
+
+
+def test_no_session_saved_on_exit_without_c_user(fake, tmp_path):
+    session = tmp_path / "fb-session.json"
+    with FacebookSource(session) as source:  # walled, no credentials
+        with pytest.raises(LoginError):
+            source.fetch(watch())
+    fake.site.open = True
+    with FacebookSource(session) as source:  # logged-out page that works
+        assert source.fetch(watch())
+    assert fake.browser.saved_to is None and not session.exists()
+
+
+def test_no_session_path_nothing_saved_on_exit(fake):
+    fake.site.logged_in = True
+    with FacebookSource() as source:
+        source.fetch(watch())
+    assert fake.browser.saved_to is None
