@@ -4,17 +4,21 @@ from decimal import Decimal
 from bot.models import Listing, Watch
 
 _NUM = r"(\d[\d,]*(?:\.\d+)?)(?:\s*([kK])\b)?"
-# Whole string must be price-shaped: "$8,000", "8k", "$ 8,000", or a repeated
-# price such as "$7,500$8,000" (old and new price shown together).
-_PRICE_RE = re.compile(r"\$?\s*" + _NUM + r"(?:\s*\$\s*" + _NUM + r")*")
+# A currency prefix: "$", up to 3 capital letters then "$" (US$, CA$, C$, A$), "£" or "€".
+_CURRENCY = r"(?:[A-Z]{0,3}\$|[£€])"
+CURRENCY_RE = re.compile(_CURRENCY)
+# Whole string must be price-shaped: "$8,000", "CA$8,500", "8k", "$ 8,000", or a
+# repeated price such as "$7,500$8,000" (old and new price shown together).
+_PRICE_RE = re.compile(_CURRENCY + r"?\s*" + _NUM + r"(?:\s*" + _CURRENCY + r"\s*" + _NUM + r")*")
 
 
 def parse_price(text: str) -> int | None:
-    """Parse '$8,000', '8k', '8.5k', '8000', 'Free' into whole dollars.
+    """Parse '$8,000', 'CA$8,500', '£950', '8k', '8.5k', '8000', 'Free' into whole units.
 
     The whole stripped text must look like a price, so lines such as
     '2010 Honda Civic' or '120,000 km' return None. If several prices are
     shown, the first is used. Cents are truncated ('$1,200.50' -> 1200).
+    Currency suffixes ('8,000 USD') are not supported.
     """
     text = text.strip()
     if text.lower() == "free":

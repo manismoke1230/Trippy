@@ -38,7 +38,7 @@ def test_parse_listings_from_fixture():
         assert listing.source == "facebook"
     ids = [listing.id for listing in listings]
     assert len(ids) == len(set(ids))
-    assert len(ids) == 5
+    assert len(ids) == 6
 
 
 @pytest.mark.parametrize("item_id,price", [
@@ -46,6 +46,7 @@ def test_parse_listings_from_fixture():
     ("2222333344445555", 7500),   # "$7,500$8,000": new and old price in one line
     ("3333444455556666", 12900),  # new and old price in separate spans
     ("4444555566667777", 0),      # "Free"
+    ("6666777788889999", 8500),   # "CA$8,500"
 ])
 def test_parse_extracts_price(item_id, price):
     assert by_id(parse_listings(SEARCH_HTML))[item_id].price == price
@@ -58,6 +59,23 @@ def test_parse_card_fields():
     assert civic.extra == {"mileage": "98K miles"}
     assert civic.image.startswith("https://scontent-lga3-1.xx.fbcdn.net/v/t45.5328-4/1111_n.jpg?")
     assert "&amp;" not in civic.image
+
+
+def test_other_currency_card_fields():
+    civic = by_id(parse_listings(SEARCH_HTML))["6666777788889999"]
+    assert civic.price == 8500
+    assert civic.title == "2014 Honda Civic LX"
+    assert civic.location == "Toronto, ON"
+    assert civic.extra == {"mileage": "98K km"}
+
+
+def test_pound_price_line():
+    html = ('<a href="/marketplace/item/9/"><span>£1,200</span><span>Vespa GTS 125</span>'
+            "<span>London, United Kingdom</span></a>")
+    [listing] = parse_listings(html)
+    assert listing.price == 1200
+    assert listing.title == "Vespa GTS 125"
+    assert listing.location == "London, United Kingdom"
 
 
 def test_old_price_not_used_as_title():

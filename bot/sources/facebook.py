@@ -10,7 +10,7 @@ from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import sync_playwright
 
-from bot.filters import parse_price
+from bot.filters import CURRENCY_RE, parse_price
 from bot.models import Listing, Watch
 from bot.sources.base import SourceError
 
@@ -77,7 +77,8 @@ def _parse(html: str) -> _PageParser:
 
 
 def _price_of(line: str) -> int | None:
-    if line.startswith("$") or line.lower() == "free":
+    """A price line starts with a currency ($, CA$, £, ...) or is "Free"."""
+    if CURRENCY_RE.match(line) or line.lower() == "free":
         return parse_price(line)
     return None
 

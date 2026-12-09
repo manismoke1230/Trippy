@@ -29,6 +29,18 @@ from bot.models import Listing, Watch
     ("Brooklyn, NY", None),
     ("Freeport, TX", None),
     ("Carefree RV", None),
+    # Currency prefixes Facebook shows for other countries' listings
+    ("US$8,000", 8000),
+    ("CA$8,500", 8500),
+    ("C$900", 900),
+    ("A$1,200", 1200),
+    ("£1,200", 1200),
+    ("€950", 950),
+    ("CA$7,500CA$8,000", 7500),
+    ("£7,500£8,000", 7500),
+    ("8,000 USD", None),  # suffix forms are not supported
+    ("ABCD$5", None),
+    ("NY", None),
 ])
 def test_parse_price(text, expected):
     assert parse_price(text) == expected
