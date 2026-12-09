@@ -85,8 +85,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--session", default="fb-session.json")
     args = parser.parse_args(argv)
 
-    token = os.environ.get("TELEGRAM_TOKEN")
-    chat_id = os.environ.get("TELEGRAM_CHAT_ID")
+    # Pasted secrets often carry a stray space or newline. Never strip the password.
+    token = os.environ.get("TELEGRAM_TOKEN", "").strip()
+    chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
     missing = [n for n, v in (("TELEGRAM_TOKEN", token), ("TELEGRAM_CHAT_ID", chat_id)) if not v]
     if missing:
         print(f"Missing environment variable(s): {', '.join(missing)}", file=sys.stderr)
@@ -100,7 +101,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         with FacebookSource(
             session_path=Path(args.session),
-            email=os.environ.get("FB_EMAIL") or None,
+            email=os.environ.get("FB_EMAIL", "").strip() or None,
             password=os.environ.get("FB_PASSWORD") or None,
         ) as fb:
             run_once(state, tg, {"facebook": fb}, now)

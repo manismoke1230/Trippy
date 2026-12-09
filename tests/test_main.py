@@ -270,3 +270,29 @@ def test_main_telegram_failure_returns_1_and_still_saves(monkeypatch, tmp_path, 
     assert "SECRET-TOKEN" not in err and "Traceback" not in err
     assert len(err.strip().splitlines()) == 1
     assert path.exists()
+
+
+def test_main_strips_whitespace_from_secrets_but_not_password(monkeypatch, tmp_path):
+    made = []
+
+    def tg_factory(token, chat_id):
+        made.append((token, chat_id))
+        return FakeTelegram()
+
+    patch_main(monkeypatch, tg_factory)
+    monkeypatch.setenv("TELEGRAM_TOKEN", "  SECRET-TOKEN\n")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", " 42 \n")
+    monkeypatch.setenv("FB_EMAIL", " spare@example.com\n")
+    monkeypatch.setenv("FB_PASSWORD", " pass word ")
+    assert main_mod.main(["--state", str(tmp_path / "s.json")]) == 0
+    assert made == [("SECRET-TOKEN", "42")]
+    assert FakeFB.instances[0].kw["email"] == "spare@example.com"
+    assert FakeFB.instances[0].kw["password"] == " pass word "
+
+
+def test_main_whitespace_only_token_counts_as_missing(monkeypatch, tmp_path, capsys):
+    patch_main(monkeypatch, FakeTelegram)
+    monkeypatch.setenv("TELEGRAM_TOKEN", " \n")
+    assert main_mod.main(["--state", str(tmp_path / "s.json")]) == 1
+    assert "TELEGRAM_TOKEN" in capsys.readouterr().err
+    assert FakeFB.instances == []
