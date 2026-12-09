@@ -1,0 +1,388 @@
+from pathlib import Path
+from types import SimpleNamespace
+from urllib.parse import parse_qs, urlsplit
+
+import pytest
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+
+from bot.models import Watch
+from bot.sources import SOURCES
+from bot.sources import facebook
+from bot.sources.base import SourceError
+from bot.sources.facebook import (
+    FacebookSource,
+    is_login_wall,
+    parse_listings,
+    with_newest_first,
+)
+
+FIXTURES = Path(__file__).parent / "fixtures"
+SEARCH_HTML = (FIXTURES / "fb_search.html").read_text(encoding="utf-8")
+LOGIN_HTML = (FIXTURES / "fb_login_wall.html").read_text(encoding="utf-8")
+SEARCH_URL = "https://www.facebook.com/marketplace/nyc/vehicles"
+
+
+def by_id(listings):
+    return {listing.id: listing for listing in listings}
+
+
+# --- parse_listings -------------------------------------------------------
+
+def test_parse_listings_from_fixture():
+    listings = parse_listings(SEARCH_HTML)
+    assert listings
+    for listing in listings:
+        assert listing.id.isdigit()
+        assert listing.url == f"https://www.facebook.com/marketplace/item/{listing.id}/"
+        assert listing.title
+        assert listing.source == "facebook"
+    ids = [listing.id for listing in listings]
+    assert len(ids) == len(set(ids))
+    assert len(ids) == 5
+
+
+@pytest.mark.parametrize("item_id,price", [
+    ("1111222233334444", 8500),
+    ("2222333344445555", 7500),   # "$7,500$8,000": new and old price in one line
+    ("3333444455556666", 12900),  # new and old price in separate spans
+    ("4444555566667777", 0),      # "Free"
+])
+def test_parse_extracts_price(item_id, price):
+    assert by_id(parse_listings(SEARCH_HTML))[item_id].price == price
+
+
+def test_parse_card_fields():
+    civic = by_id(parse_listings(SEARCH_HTML))["1111222233334444"]
+    assert civic.title == "2014 Honda Civic LX Sedan 4D"
+    assert civic.location == "Brooklyn, NY"
+    assert civic.extra == {"mileage": "98K miles"}
+    assert civic.image.startswith("https://scontent-lga3-1.xx.fbcdn.net/v/t45.5328-4/1111_n.jpg?")
+    assert "&amp;" not in civic.image
+
+
+def test_old_price_not_used_as_title():
+    mazda = by_id(parse_listings(SEARCH_HTML))["3333444455556666"]
+    assert mazda.title == "2017 Mazda Mazda3 Touring Hatchback 4D"
+    assert mazda.location == "Jersey City, NJ"
+
+
+def test_card_without_image():
+    listings = by_id(parse_listings(SEARCH_HTML))
+    assert listings["3333444455556666"].image is None
+    assert listings["3333444455556666"].extra == {}
+
+
+def test_duplicate_anchor_keeps_full_card():
+    civic = by_id(parse_listings(SEARCH_HTML))["1111222233334444"]
+    assert civic.price == 8500
+
+
+def test_price_only_from_dollar_or_free_line():
+    html = (
+        '<a href="/marketplace/item/42/"><span>2010</span>'
+        "<span>Honda Civic EX</span><span>Newark, NJ</span><span>120,000 km</span></a>"
+    )
+    [listing] = parse_listings(html)
+    assert listing.price is None
+    assert listing.title == "2010"
+    assert listing.location == "Honda Civic EX"
+    assert listing.extra == {"mileage": "120,000 km"}
+
+
+def test_mileage_line_not_used_as_location():
+    html = '<a href="/marketplace/item/7/"><span>$900</span><span>Old Volvo</span><span>45K miles</span></a>'
+    [listing] = parse_listings(html)
+    assert listing.location == ""
+    assert listing.extra == {"mileage": "45K miles"}
+
+
+def test_anchor_without_text_skipped():
+    html = '<a href="/marketplace/item/7/"><img src="https://x/1.jpg"></a>'
+    assert parse_listings(html) == []
+
+
+# --- is_login_wall --------------------------------------------------------
+
+def test_login_wall_detected():
+    assert is_login_wall(LOGIN_HTML)
+
+
+def test_search_page_not_login_wall():
+    # The fixture has a login popup form on top of the listings, like the real page.
+    assert 'name="pass"' in SEARCH_HTML
+    assert not is_login_wall(SEARCH_HTML)
+
+
+def test_empty_page_not_login_wall():
+    assert not is_login_wall("<html><body>No listings found</body></html>")
+
+
+# --- with_newest_first ----------------------------------------------------
+
+def query(url):
+    return parse_qs(urlsplit(url).query)
+
+
+def test_with_newest_first_adds_param():
+    url = with_newest_first("https://www.facebook.com/marketplace/nyc/search?query=civic&maxPrice=9000")
+    assert url.startswith("https://www.facebook.com/marketplace/nyc/search?")
+    assert query(url) == {"query": ["civic"], "maxPrice": ["9000"], "sortBy": ["creation_time_descend"]}
+
+
+def test_with_newest_first_adds_param_without_query():
+    assert query(with_newest_first(SEARCH_URL)) == {"sortBy": ["creation_time_descend"]}
+
+
+def test_with_newest_first_overrides_existing():
+    url = with_newest_first("https://www.facebook.com/marketplace/nyc/vehicles?sortBy=price_ascend&make=Honda")
+    assert query(url) == {"make": ["Honda"], "sortBy": ["creation_time_descend"]}
+
+
+def test_with_newest_first_ignores_share_links():
+    url = "https://www.facebook.com/share/1AbCdEfGh/?mibextid=K35XfP"
+    assert with_newest_first(url) == url
+
+
+# --- registry -------------------------------------------------------------
+
+def test_sources_registry():
+    assert SOURCES == {"facebook": FacebookSource}
+    assert FacebookSource.name == "facebook"
+
+
+# --- FacebookSource with a fake browser (no real browser in unit tests) ---
+
+HOME = "https://www.facebook.com/"
+CHECKPOINT = "https://www.facebook.com/checkpoint/?next=https%3A%2F%2Fwww.facebook.com%2F"
+
+
+class FakeSite:
+    """Pretend Facebook: walls logged-out visitors unless open=True."""
+
+    def __init__(self, open=False, after_login=HOME):
+        self.open = open
+        self.after_login = after_login
+        self.logged_in = False
+        self.visited = []
+        self.filled = {}
+        self.submits = 0
+        self.goto_error = None
+
+    def visit(self, url):
+        if self.goto_error:
+            raise self.goto_error
+        self.visited.append(url)
+        if urlsplit(url).path.startswith("/login"):
+            return url, LOGIN_HTML
+        if self.open or self.logged_in:
+            return url, SEARCH_HTML
+        return "https://www.facebook.com/login/?next=https%3A%2F%2Fwww.facebook.com%2Fmarketplace%2F", LOGIN_HTML
+
+    def submit(self):
+        self.submits += 1
+        if self.after_login == HOME:
+            self.logged_in = True
+            return HOME, "<html><body>News Feed</body></html>"
+        if urlsplit(self.after_login).path.startswith("/login"):
+            return self.after_login, LOGIN_HTML
+        return self.after_login, "<html><body>Security check</body></html>"
+
+
+class FakePage:
+    def __init__(self, site):
+        self.site = site
+        self.url, self.html = "about:blank", ""
+        self.keyboard = SimpleNamespace(press=lambda key: None)
+        self.mouse = SimpleNamespace(wheel=lambda dx, dy: None)
+
+    def goto(self, url, **kwargs):
+        self.url, self.html = self.site.visit(url)
+
+    def content(self):
+        return self.html
+
+    def fill(self, selector, value):
+        self.site.filled[selector] = value
+
+    def press(self, selector, key):
+        assert key == "Enter"
+        self.url, self.html = self.site.submit()
+
+    def wait_for_url(self, predicate, **kwargs):
+        if not predicate(self.url):
+            raise PlaywrightTimeoutError("Timeout 30000ms exceeded.")
+
+    def wait_for_selector(self, selector, **kwargs):
+        pass
+
+    def wait_for_timeout(self, ms):
+        assert ms <= 5000
+
+    def close(self):
+        pass
+
+
+class FakeBrowser:
+    version = "158.0.8127.88"
+
+    def __init__(self, site):
+        self.site = site
+        self.context_kwargs = None
+        self.saved_to = None
+
+    def new_context(self, **kwargs):
+        self.context_kwargs = kwargs
+        browser = self
+
+        class Context:
+            def new_page(self):
+                return FakePage(browser.site)
+
+            def set_default_timeout(self, ms):
+                pass
+
+            def storage_state(self, path):
+                browser.saved_to = path
+                Path(path).write_text("{}")
+
+            def close(self):
+                pass
+
+        return Context()
+
+    def close(self):
+        pass
+
+
+@pytest.fixture
+def fake(monkeypatch):
+    site = FakeSite()
+    browser = FakeBrowser(site)
+    launches = []
+
+    class Chromium:
+        def launch(self, **kwargs):
+            launches.append(kwargs)
+            return browser
+
+    playwright = SimpleNamespace(chromium=Chromium(), stop=lambda: None)
+    monkeypatch.setattr(facebook, "sync_playwright", lambda: SimpleNamespace(start=lambda: playwright))
+    monkeypatch.delenv("CHROMIUM_PATH", raising=False)
+    return SimpleNamespace(site=site, browser=browser, launches=launches)
+
+
+def watch(url=SEARCH_URL):
+    return Watch(1, "Civics", url)
+
+
+def test_fetch_logged_out_returns_listings_newest_first(fake):
+    fake.site.open = True
+    with FacebookSource() as source:
+        listings = source.fetch(watch())
+    assert by_id(listings) == by_id(parse_listings(SEARCH_HTML))
+    assert query(fake.site.visited[0])["sortBy"] == ["creation_time_descend"]
+    assert len(fake.site.visited) == 1
+    assert fake.site.submits == 0
+
+
+def test_share_link_reloaded_newest_first(fake, monkeypatch):
+    fake.site.open = True
+    real_visit = fake.site.visit
+
+    def visit(url):  # share links redirect to the search page they point at
+        if "/share/" in url:
+            url = SEARCH_URL + "?query=civic"
+        return real_visit(url)
+
+    monkeypatch.setattr(fake.site, "visit", visit)
+    with FacebookSource() as source:
+        assert source.fetch(watch("https://www.facebook.com/share/1AbCdEfGh/"))
+    assert query(fake.site.visited[-1]) == {"query": ["civic"], "sortBy": ["creation_time_descend"]}
+
+
+def test_walled_without_credentials_explains_secrets(fake):
+    with FacebookSource() as source:
+        with pytest.raises(SourceError) as err:
+            source.fetch(watch())
+    assert "login" in str(err.value).lower()
+    assert "FB_EMAIL" in str(err.value) and "FB_PASSWORD" in str(err.value)
+    assert fake.site.submits == 0
+
+
+def test_login_fallback_saves_session(fake, tmp_path):
+    session = tmp_path / "fb-session.json"
+    with FacebookSource(session, "spare@example.com", "s3cret") as source:
+        first = source.fetch(watch())
+        second = source.fetch(watch())
+    assert by_id(first) == by_id(parse_listings(SEARCH_HTML)) == by_id(second)
+    assert sorted(fake.site.filled.values()) == ["s3cret", "spare@example.com"]
+    assert fake.site.submits == 1
+    assert Path(fake.browser.saved_to) == session and session.exists()
+
+
+def test_saved_session_loaded_and_chromium_path_used(fake, tmp_path, monkeypatch):
+    monkeypatch.setenv("CHROMIUM_PATH", "/opt/pw-browsers/chromium")
+    session = tmp_path / "fb-session.json"
+    session.write_text('{"cookies": [{"name": "c_user"}], "origins": []}')
+    with FacebookSource(session):
+        pass
+    assert fake.launches[0]["executable_path"] == "/opt/pw-browsers/chromium"
+    assert fake.browser.context_kwargs["storage_state"] == {"cookies": [{"name": "c_user"}], "origins": []}
+    assert fake.browser.context_kwargs["locale"] == "en-US"
+    assert "HeadlessChrome" not in fake.browser.context_kwargs["user_agent"]
+    assert "Chrome/158." in fake.browser.context_kwargs["user_agent"]
+
+
+def test_missing_session_file_not_loaded(fake, tmp_path):
+    with FacebookSource(tmp_path / "fb-session.json"):
+        pass
+    assert fake.launches[0].get("executable_path") is None
+    assert fake.browser.context_kwargs.get("storage_state") is None
+
+
+def test_damaged_session_file_ignored(fake, tmp_path):
+    session = tmp_path / "fb-session.json"
+    session.write_text('{"cookies": [')  # e.g. a run killed mid-write
+    with FacebookSource(session):
+        pass
+    assert fake.browser.context_kwargs.get("storage_state") is None
+
+
+def test_security_check_after_login(fake, tmp_path):
+    fake.site.after_login = CHECKPOINT
+    session = tmp_path / "fb-session.json"
+    with FacebookSource(session, "spare@example.com", "s3cret") as source:
+        with pytest.raises(SourceError) as err:
+            source.fetch(watch())
+    message = str(err.value)
+    assert "security check" in message.lower()
+    assert "phone" in message.lower()
+    assert not session.exists()
+
+
+def test_security_check_with_saved_session(fake):
+    fake.site.visit = lambda url: (CHECKPOINT, "<html><body>Security check</body></html>")
+    with FacebookSource() as source:
+        with pytest.raises(SourceError, match="(?i)security check"):
+            source.fetch(watch())
+
+
+def test_failed_login_tried_once_per_run(fake, tmp_path):
+    fake.site.after_login = "https://www.facebook.com/login/"  # stays on the login page
+    with FacebookSource(tmp_path / "s.json", "spare@example.com", "s3cret") as source:
+        errors = []
+        for _ in range(2):
+            with pytest.raises(SourceError) as err:
+                source.fetch(watch())
+            errors.append(str(err.value))
+    assert fake.site.submits == 1
+    assert errors[0] == errors[1]
+    assert "login failed" in errors[0].lower()
+    assert "s3cret" not in errors[0] and "spare@example.com" not in errors[0]
+
+
+def test_timeout_becomes_source_error(fake):
+    fake.site.goto_error = PlaywrightTimeoutError("Page.goto: Timeout 30000ms exceeded.")
+    with FacebookSource() as source:
+        with pytest.raises(SourceError, match="(?i)too long"):
+            source.fetch(watch())
