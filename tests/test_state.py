@@ -34,3 +34,19 @@ def test_mark_seen_dedupes():
     mark_seen(s, 1, ["a", "b"])
     mark_seen(s, 1, ["b", "c", "c"])
     assert s.seen["1"] == ["a", "b", "c"]
+
+
+def test_load_ignores_unknown_and_defaults_missing_keys(tmp_path):
+    # Older or newer state files: fields come and go between versions.
+    path = tmp_path / "state.json"
+    path.write_text(
+        '{"watches": [{"id": 3, "name": "bike", "url": "http://u", "colour": "red"}],'
+        ' "tg_offset": 9, "from_the_future": true}'
+    )
+    s = load_state(path)
+    assert s.tg_offset == 9
+    assert s.next_id == 1 and s.seen == {} and s.problems == [] and s.last_run is None
+    w = s.watches[0]
+    assert (w.id, w.name, w.url) == (3, "bike", "http://u")
+    assert w.bad_runs == 0 and w.primed is False and w.exclude == []
+    assert not hasattr(w, "colour")

@@ -1,5 +1,5 @@
 import json
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
 from bot.models import Watch
@@ -17,12 +17,18 @@ class State:
     problems: list[str] = field(default_factory=list)
 
 
+def _known(cls, data: dict) -> dict:
+    """Keep only keys the dataclass has; missing ones fall back to its defaults."""
+    names = {f.name for f in fields(cls)}
+    return {k: v for k, v in data.items() if k in names}
+
+
 def load_state(path: Path) -> State:
     path = Path(path)
     if not path.exists():
         return State()
-    data = json.loads(path.read_text())
-    data["watches"] = [Watch(**w) for w in data.get("watches", [])]
+    data = _known(State, json.loads(path.read_text()))
+    data["watches"] = [Watch(**_known(Watch, w)) for w in data.get("watches", [])]
     return State(**data)
 
 
