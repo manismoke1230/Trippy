@@ -1,0 +1,127 @@
+name: Marketplace watch
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+  push:
+
+concurrency:
+  group: watch
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  watch:
+    # Only on the schedule or a manual "Run workflow" tap, never on push.
+    if: github.event_name != 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      FB_EMAIL: ${{ secrets.FB_EMAIL }}
+      FB_PASSWORD: ${{ secrets.FB_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Get saved watches (state branch)
+        run: |
+          set -euo pipefail
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git ls-remote --exit-code --heads origin state >/dev/null 2>&1; then
+            git fetch --depth=1 origin state:refs/remotes/origin/state
+            git worktree add -B state state-data origin/state
+          else
+            git worktree add --orphan -b state state-data
+          fi
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('requirements.txt') }}
+
+      - run: python -m playwright install --with-deps chromium
+
+      - name: Restore Facebook login (encrypted)
+        if: env.FB_PASSWORD != ''
+        uses: actions/cache/restore@v4
+        with:
+          path: fb-session.json.enc
+          key: fb-session-${{ github.run_id }}
+          restore-keys: fb-session-
+
+      - name: Decrypt Facebook login
+        if: env.FB_PASSWORD != ''
+        run: |
+          set -uo pipefail
+          if [ -f fb-session.json.enc ]; then
+            if ! openssl enc -d -aes-256-cbc -pbkdf2 -pass env:FB_PASSWORD \
+                -in fb-session.json.enc -out fb-session.json; then
+              echo "Could not decrypt the saved Facebook login; starting fresh."
+              rm -f fb-session.json
+            fi
+            rm -f fb-session.json.enc
+          fi
+
+      - name: Check Marketplace
+        run: python -m bot.main --state state-data/state.json --session fb-session.json
+
+      - name: Encrypt Facebook login
+        id: encrypt
+        if: always() && env.FB_PASSWORD != ''
+        run: |
+          set -euo pipefail
+          if [ -f fb-session.json ]; then
+            openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:FB_PASSWORD \
+              -in fb-session.json -out fb-session.json.enc
+            echo "saved=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Save Facebook login (encrypted)
+        if: always() && steps.encrypt.outputs.saved == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: fb-session.json.enc
+          key: fb-session-${{ github.run_id }}
+
+      - name: Save watches (state branch)
+        if: always()
+        run: |
+          set -euo pipefail
+          [ -f state-data/state.json ] || exit 0
+          cd state-data
+          git add state.json
+          if git diff --cached --quiet; then
+            echo "No changes to save."
+            exit 0
+          fi
+          git commit -m "state: update"
+          if ! git push origin HEAD:state; then
+            git pull --rebase origin state
+            git push origin HEAD:state
+          fi
+
+  test:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - run: pip install -r requirements-dev.txt
+      - run: python -m pytest -v
