@@ -27,7 +27,7 @@ class FakeTelegram:
 
     def get_updates(self, offset):
         self.offsets.append(offset)
-        return self.updates
+        return [u for u in self.updates if u["update_id"] >= offset]  # like Telegram
 
     def send(self, text):
         self.sent.append(text)
@@ -77,6 +77,31 @@ def test_command_processed_and_offset_advanced():
     assert tg.offsets == [5]
     assert s.tg_offset == 9
     assert len(tg.sent) == 2
+
+
+def test_failed_reply_does_not_reapply_command_next_run(capsys):
+    class NoReply(FakeTelegram):
+        def send(self, text):
+            raise requests.RequestException("Telegram sendMessage failed (ConnectionError)")
+
+    s = state_with(watch(1), watch(2), watch(3), tg_offset=10)
+    tg = NoReply([update(10, "/remove 1"), update(11, "/pause 1")])
+    src = FakeSource({2: [listing("a")], 3: [listing("b")]})
+    run_once(s, tg, {"facebook": src}, "t1")
+    assert [w.id for w in s.watches] == [2, 3] and s.watches[0].paused  # both applied
+    assert s.tg_offset == 12
+    err = capsys.readouterr().err.strip().splitlines()
+    assert len(err) == 2 and all("sendMessage failed" in line for line in err)
+    run_once(s, tg, {"facebook": src}, "t2")  # the next run must not apply them again
+    assert [w.id for w in s.watches] == [2, 3]
+    assert tg.offsets == [10, 12]
+
+
+def test_offset_advanced_past_other_chats_and_non_text_updates():
+    s = State(tg_offset=1)
+    tg = FakeTelegram([update(1, "/help", chat="999"), {"update_id": 2, "edited_message": {}}])
+    run_once(s, tg, {"facebook": FakeSource()}, "t")
+    assert s.tg_offset == 3 and tg.sent == []
 
 
 def test_other_chat_ignored():

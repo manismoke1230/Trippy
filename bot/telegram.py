@@ -22,15 +22,19 @@ def format_alert(listing: Listing, watch: Watch) -> str:
     ])
 
 
+def own_text(update: dict, chat_id: str) -> str | None:
+    """The text of a message sent from the owner's chat, else None."""
+    message = update.get("message")
+    if not message or "text" not in message:
+        return None
+    if str(message.get("chat", {}).get("id")) != str(chat_id):
+        return None
+    return message["text"]
+
+
 def own_messages(updates: list[dict], chat_id: str) -> list[str]:
-    texts = []
-    for update in updates:
-        message = update.get("message")
-        if not message or "text" not in message:
-            continue
-        if str(message.get("chat", {}).get("id")) == str(chat_id):
-            texts.append(message["text"])
-    return texts
+    texts = (own_text(update, chat_id) for update in updates)
+    return [text for text in texts if text is not None]
 
 
 class Telegram:

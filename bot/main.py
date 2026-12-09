@@ -9,7 +9,7 @@ from bot.filters import matches
 from bot.sources.base import SourceError
 from bot.sources.facebook import FacebookSource
 from bot.state import State, load_state, mark_seen, save_state
-from bot.telegram import Telegram, own_messages
+from bot.telegram import Telegram, own_text
 
 BAD_RUN_LIMIT = 3
 EMPTY_REASON = (
@@ -34,12 +34,30 @@ def _check(watch, sources):
     return listings, None
 
 
+def _one_line(error: Exception) -> str:
+    return " ".join(str(error).split()) or type(error).__name__
+
+
+def _handle_commands(state: State, tg) -> None:
+    """Apply each new command exactly once.
+
+    The offset moves past an update before it is handled, so a reply that fails
+    to send can't make the next run apply the same command again.
+    """
+    for update in tg.get_updates(state.tg_offset):
+        state.tg_offset = max(state.tg_offset, update["update_id"] + 1)
+        text = own_text(update, tg.chat_id)
+        if text is None:
+            continue
+        reply = handle_command(text, state)
+        try:
+            tg.send(reply)
+        except Exception as e:  # Telegram errors carry no token (see telegram.py)
+            print(f"Could not send a command reply: {_one_line(e)}", file=sys.stderr)
+
+
 def run_once(state: State, tg, sources: dict, now: str) -> None:
-    updates = tg.get_updates(state.tg_offset)
-    for text in own_messages(updates, tg.chat_id):
-        tg.send(handle_command(text, state))
-    if updates:
-        state.tg_offset = max(u["update_id"] for u in updates) + 1
+    _handle_commands(state, tg)
 
     problems: dict[int, str] = {}
     for watch in state.watches:
